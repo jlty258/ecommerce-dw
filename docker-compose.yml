@@ -1,0 +1,175 @@
+version: '3.8'
+
+services:
+  # MySQL 数据源
+  mysql:
+    image: mysql:8.0
+    container_name: ecommerce-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root123
+      MYSQL_DATABASE: ecommerce
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./scripts/init-mysql.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - dw-network
+
+  # Kafka 数据源
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: ecommerce-zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+    networks:
+      - dw-network
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: ecommerce-kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    networks:
+      - dw-network
+
+  # Apache Doris FE
+  doris-fe:
+    image: apache/doris:fe-2.0.0
+    container_name: ecommerce-doris-fe
+    environment:
+      FE_SERVERS: fe1:doris-fe:9010
+      FE_ID: 1
+    ports:
+      - "8030:8030"
+      - "9020:9020"
+    volumes:
+      - doris_fe_data:/opt/apache-doris/fe/doris-meta
+    networks:
+      - dw-network
+
+  # Apache Doris BE
+  doris-be:
+    image: apache/doris:be-2.0.0
+    container_name: ecommerce-doris-be
+    depends_on:
+      - doris-fe
+    environment:
+      FE_SERVERS: fe1:doris-fe:9010
+      BE_ADDR: doris-be:9050
+    ports:
+      - "8040:8040"
+      - "9060:9060"
+      - "8060:8060"
+    volumes:
+      - doris_be_data:/opt/apache-doris/be/storage
+    networks:
+      - dw-network
+
+  # SeaTunnel Zeta Engine
+  seatunnel:
+    image: apache/seatunnel:2.3.4
+    container_name: ecommerce-seatunnel
+    depends_on:
+      - mysql
+      - kafka
+      - doris-fe
+      - doris-be
+    volumes:
+      - ./seatunnel/config:/opt/seatunnel/config
+      - ./seatunnel/jobs:/opt/seatunnel/jobs
+    networks:
+      - dw-network
+    command: ["bash", "-c", "tail -f /dev/null"]
+
+  # Apache DolphinScheduler
+  dolphinscheduler:
+    image: apache/dolphinscheduler-standalone-server:3.2.0
+    container_name: ecommerce-dolphinscheduler
+    depends_on:
+      - mysql
+      - doris-fe
+    environment:
+      DATABASE_TYPE: mysql
+      DATABASE_DRIVER: com.mysql.cj.jdbc.Driver
+      DATABASE_HOST: mysql
+      DATABASE_PORT: 3306
+      DATABASE_USERNAME: root
+      DATABASE_PASSWORD: root123
+      DATABASE_PARAMS: characterEncoding=utf8
+      SPRING_DATASOURCE_DRIVER_CLASS_NAME: com.mysql.cj.jdbc.Driver
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/dolphinscheduler?useUnicode=true&characterEncoding=UTF-8
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: root123
+    ports:
+      - "12345:12345"
+    volumes:
+      - dolphinscheduler_data:/opt/dolphinscheduler
+      - ./dolphinscheduler/workflows:/opt/dolphinscheduler/workflows
+    networks:
+      - dw-network
+
+  # Apache Superset
+  superset:
+    image: apache/superset:latest
+    container_name: ecommerce-superset
+    depends_on:
+      - doris-fe
+    environment:
+      SUPERSET_SECRET_KEY: ecommerce-dw-secret-key-2025
+      SUPERSET_CONFIG_PATH: /app/superset_config.py
+    ports:
+      - "8088:8088"
+    volumes:
+      - superset_data:/app/superset_home
+      - ./superset/dashboards:/app/dashboards
+      - ./superset/datasets:/app/datasets
+    networks:
+      - dw-network
+    command: >
+      bash -c "
+        superset db upgrade &&
+        superset fab create-admin --username admin --firstname Admin --lastname User --email admin@example.com --password admin123 &&
+        superset init &&
+        superset run -h 0.0.0.0 -p 8088
+      "
+
+  # GitLab (轻量版)
+  gitlab:
+    image: gitlab/gitlab-ce:latest
+    container_name: ecommerce-gitlab
+    environment:
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url 'http://localhost:8929'
+        gitlab_rails['gitlab_shell_ssh_port'] = 2224
+    ports:
+      - "8929:8929"
+      - "2224:22"
+    volumes:
+      - gitlab_data:/var/opt/gitlab
+      - gitlab_config:/etc/gitlab
+      - gitlab_logs:/var/log/gitlab
+    networks:
+      - dw-network
+
+volumes:
+  mysql_data:
+  doris_fe_data:
+  doris_be_data:
+  dolphinscheduler_data:
+  superset_data:
+  gitlab_data:
+  gitlab_config:
+  gitlab_logs:
+
+networks:
+  dw-network:
+    driver: bridge
+

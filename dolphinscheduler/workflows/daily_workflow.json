@@ -1,0 +1,122 @@
+{
+  "name": "电商订单分析日度工作流",
+  "description": "T+1数据同步、清洗、汇总全流程",
+  "schedule": {
+    "crontab": "0 2 * * *",
+    "timezoneId": "Asia/Shanghai"
+  },
+  "tasks": [
+    {
+      "name": "ODS订单数据同步",
+      "type": "SHELL",
+      "params": {
+        "rawScript": "docker exec ecommerce-seatunnel /opt/seatunnel/bin/seatunnel.sh --config /opt/seatunnel/jobs/mysql_to_doris_ods.yaml --variable dt=${dt}"
+      },
+      "timeout": 3600
+    },
+    {
+      "name": "ODS用户数据同步",
+      "type": "SHELL",
+      "params": {
+        "rawScript": "docker exec ecommerce-seatunnel /opt/seatunnel/bin/seatunnel.sh --config /opt/seatunnel/jobs/mysql_to_doris_ods.yaml --variable table=users --variable dt=${dt}"
+      },
+      "timeout": 3600,
+      "dependsOn": ["ODS订单数据同步"]
+    },
+    {
+      "name": "ODS行为日志同步",
+      "type": "SHELL",
+      "params": {
+        "rawScript": "docker exec ecommerce-seatunnel /opt/seatunnel/bin/seatunnel.sh --config /opt/seatunnel/jobs/kafka_to_doris_ods.yaml --variable dt=${dt}"
+      },
+      "timeout": 3600
+    },
+    {
+      "name": "DWD订单明细清洗",
+      "type": "SQL",
+      "params": {
+        "type": "POSTGRESQL",
+        "datasourceId": 1,
+        "sql": "INSERT INTO ecommerce_dw.dwd_trade_order_detail SELECT ... FROM ecommerce_dw.ods_orders_raw WHERE dt = '${dt}'"
+      },
+      "timeout": 1800,
+      "dependsOn": ["ODS订单数据同步"]
+    },
+    {
+      "name": "DWD用户明细清洗",
+      "type": "SQL",
+      "params": {
+        "type": "POSTGRESQL",
+        "datasourceId": 1,
+        "sql": "INSERT INTO ecommerce_dw.dwd_user_detail SELECT ... FROM ecommerce_dw.ods_users_raw WHERE dt = '${dt}'"
+      },
+      "timeout": 1800,
+      "dependsOn": ["ODS用户数据同步"]
+    },
+    {
+      "name": "DWD行为明细清洗",
+      "type": "SQL",
+      "params": {
+        "type": "POSTGRESQL",
+        "datasourceId": 1,
+        "sql": "INSERT INTO ecommerce_dw.dwd_user_behavior_detail SELECT ... FROM ecommerce_dw.ods_user_behavior_log_raw WHERE dt = '${dt}'"
+      },
+      "timeout": 1800,
+      "dependsOn": ["ODS行为日志同步"]
+    },
+    {
+      "name": "数据质量检查",
+      "type": "PYTHON",
+      "params": {
+        "rawScript": "python3 /opt/seatunnel/data-quality/rules/quality_rules.py ${dt}"
+      },
+      "timeout": 600,
+      "dependsOn": ["DWD订单明细清洗", "DWD用户明细清洗", "DWD行为明细清洗"]
+    },
+    {
+      "name": "ADS订单GMV汇总",
+      "type": "SQL",
+      "params": {
+        "type": "POSTGRESQL",
+        "datasourceId": 1,
+        "sql": "INSERT INTO ecommerce_dw.ads_trade_gmv_daily SELECT ... FROM ecommerce_dw.dwd_trade_order_detail WHERE dt = '${dt}' GROUP BY ..."
+      },
+      "timeout": 1800,
+      "dependsOn": ["数据质量检查"]
+    },
+    {
+      "name": "ADS用户画像汇总",
+      "type": "SQL",
+      "params": {
+        "type": "POSTGRESQL",
+        "datasourceId": 1,
+        "sql": "INSERT INTO ecommerce_dw.ads_user_profile SELECT ... FROM ecommerce_dw.dwd_user_detail WHERE dt = '${dt}'"
+      },
+      "timeout": 1800,
+      "dependsOn": ["数据质量检查"]
+    },
+    {
+      "name": "ADS用户行为汇总",
+      "type": "SQL",
+      "params": {
+        "type": "POSTGRESQL",
+        "datasourceId": 1,
+        "sql": "INSERT INTO ecommerce_dw.ads_user_behavior_daily SELECT ... FROM ecommerce_dw.dwd_user_behavior_detail WHERE dt = '${dt}' GROUP BY ..."
+      },
+      "timeout": 1800,
+      "dependsOn": ["数据质量检查"]
+    },
+    {
+      "name": "刷新Superset缓存",
+      "type": "HTTP",
+      "params": {
+        "url": "http://superset:8088/api/v1/cache/invalidate",
+        "httpMethod": "POST",
+        "headers": "{\"Authorization\": \"Bearer YOUR_TOKEN\"}"
+      },
+      "timeout": 60,
+      "dependsOn": ["ADS订单GMV汇总", "ADS用户画像汇总", "ADS用户行为汇总"]
+    }
+  ]
+}
+

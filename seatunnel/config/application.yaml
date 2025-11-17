@@ -1,0 +1,8 @@
+seatunnel:
+  engine:
+    batch:
+      parallelism: 2
+      checkpoint-interval: 10000
+    stream:
+      checkpoint-interval: 10000
+

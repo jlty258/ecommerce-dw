@@ -1,0 +1,41 @@
+env:
+  job.mode: "STREAM"
+  checkpoint.interval: 10000
+
+source:
+  Kafka:
+    bootstrap.servers: kafka:9092
+    topic: user_behavior_log
+    consumer.group.id: seatunnel_consumer
+    format:
+      type: json
+      schema: |
+        {
+          "user_id": "bigint",
+          "event_type": "string",
+          "event_time": "string",
+          "page_url": "string",
+          "product_id": "bigint",
+          "properties": "string"
+        }
+
+transform:
+  - Sql:
+      sql: |
+        SELECT 
+          *,
+          DATE_FORMAT(FROM_UNIXTIME(CAST(event_time AS BIGINT)), '%Y-%m-%d') as dt
+        FROM kafka_source
+
+sink:
+  Doris:
+    fenodes: doris-fe:8030
+    username: root
+    password: ""
+    load.label: "ods_log_${dt}"
+    database: ecommerce_dw
+    table: ods_user_behavior_log_raw
+    columns: "*"
+    batch_size: 50000
+    max_filter_ratio: 0.1
+

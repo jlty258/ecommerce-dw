@@ -1,0 +1,36 @@
+env:
+  job.mode: "BATCH"
+  checkpoint.interval: 10000
+
+source:
+  MySQL:
+    host: mysql
+    port: 3306
+    database: ecommerce
+    username: root
+    password: root123
+    tables: orders,users
+    result_table_name: ${table}
+    format:
+      type: json
+
+transform:
+  - Sql:
+      sql: |
+        SELECT 
+          *,
+          DATE_FORMAT(create_time, '%Y-%m-%d') as dt
+        FROM ${table}
+
+sink:
+  Doris:
+    fenodes: doris-fe:8030
+    username: root
+    password: ""
+    load.label: "ods_${table}_${dt}"
+    database: ecommerce_dw
+    table: ods_${table}_raw
+    columns: "*"
+    batch_size: 50000
+    max_filter_ratio: 0.1
+
